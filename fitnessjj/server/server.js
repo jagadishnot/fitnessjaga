@@ -1,97 +1,82 @@
 
 const express = require("express");
 const path = require("path");
-const bodyParser = require("body-parser");
 const nodemailer = require("nodemailer");
 const cors = require("cors");
 const OpenAI = require("openai");
 require("dotenv").config();
 
 const app = express();
-
 const PORT = process.env.PORT || 5000;
 
+// =====================================================
+// PATHS
+// Assumes server.js is inside the server/ folder.
+// index.html and the frontend assets are in the root.
+// =====================================================
+
+const FRONTEND_PATH = path.resolve(__dirname, "..");
 
 // =====================================================
 // MIDDLEWARE
 // =====================================================
 
 app.use(cors());
-
-app.use(bodyParser.json());
-
-app.use(
-    bodyParser.urlencoded({
-        extended: true
-    })
-);
-
+app.use(express.json({ limit: "20kb" }));
+app.use(express.urlencoded({ extended: true, limit: "20kb" }));
 
 // =====================================================
-// SERVE FRONTEND FILES
+// STATIC FRONTEND
 // =====================================================
 
-app.use(
-    express.static(
-        path.join(__dirname, "public")
-    )
-);
-
+app.use(express.static(FRONTEND_PATH));
 
 // =====================================================
 // OPENAI CONFIGURATION
 // =====================================================
 
-let openai;
+const openai = process.env.OPENAI_API_KEY
+    ? new OpenAI({
+          apiKey: process.env.OPENAI_API_KEY
+      })
+    : null;
 
-if (process.env.OPENAI_API_KEY) {
-
-    openai = new OpenAI({
-        apiKey: process.env.OPENAI_API_KEY
-    });
-
-} else {
-
-    console.warn(
-        "⚠️ OPENAI_API_KEY is missing from .env"
-    );
+if (!openai) {
+    console.warn("OPENAI_API_KEY is not configured.");
 }
 
-
 // =====================================================
-// EMAIL TRANSPORTER
+// EMAIL CONFIGURATION
 // =====================================================
 
-let transporter;
+const transporter =
+    process.env.EMAIL_USER && process.env.EMAIL_APP_PASSWORD
+        ? nodemailer.createTransport({
+              service: "gmail",
+              auth: {
+                  user: process.env.EMAIL_USER,
+                  pass: process.env.EMAIL_APP_PASSWORD
+              }
+          })
+        : null;
 
-if (
-    process.env.EMAIL_USER &&
-    process.env.EMAIL_APP_PASSWORD
-) {
-
-    transporter = nodemailer.createTransport({
-        service: "gmail",
-
-        auth: {
-            user: process.env.EMAIL_USER,
-            pass: process.env.EMAIL_APP_PASSWORD
-        }
-    });
-
-} else {
-
-    console.warn(
-        "⚠️ Gmail credentials are missing from .env"
-    );
+if (!transporter) {
+    console.warn("Gmail credentials are not configured.");
 }
 
+// =====================================================
+// HOMEPAGE
+// =====================================================
+
+app.get("/", (req, res) => {
+    res.sendFile(path.join(FRONTEND_PATH, "index.html"));
+});
 
 // =====================================================
 // FITNESS COURSE EMAIL
 // =====================================================
 
 app.post("/send-email", async (req, res) => {
-
     const {
         name,
         email,
@@ -102,182 +87,104 @@ app.post("/send-email", async (req, res) => {
         course
     } = req.body;
 
-
-    // ---------------------------------------------
-    // Validate required fields
-    // ---------------------------------------------
-
-    if (!name || !email || !course) {
-
+    if (
+        typeof name !== "string" ||
+        !name.trim() ||
+        typeof email !== "string" ||
+        !email.trim() ||
+        typeof course !== "string" ||
+        !course.trim()
+    ) {
         return res.status(400).json({
             success: false,
             message: "Name, email and course are required."
         });
-
     }
 
-
-    // ---------------------------------------------
-    // Check email configuration
-    // ---------------------------------------------
-
     if (!transporter) {
-
-        return res.status(500).json({
+        return res.status(503).json({
             success: false,
             message: "Email service is not configured."
         });
-
     }
 
-
     try {
-
-        const mailOptions = {
-
+        await transporter.sendMail({
             from: `"FitnessJaga" <${process.env.EMAIL_USER}>`,
-
-            to: email,
-
+            to: email.trim(),
             subject: "Fitness Course Confirmation",
-
             text: `
-Hey ${name},
+Hey ${name.trim()},
 
-Your enrollment for ${course} is confirmed! 💪
+Your enrollment for ${course.trim()} is confirmed!
 
 Here are your submitted details:
 
-Name: ${name}
-Email: ${email}
+Name: ${name.trim()}
+Email: ${email.trim()}
 Age: ${age || "Not provided"}
 Medical Information: ${medical || "Not provided"}
 Height: ${height || "Not provided"}
 Occupation: ${occupation || "Not provided"}
-Course: ${course}
+Course: ${course.trim()}
 
 Thank you for choosing FitnessJaga.
 
-Stay fit! 💪
+Stay fit!
             `
-
-        };
-
-
-        await transporter.sendMail(mailOptions);
-
-
-        console.log(
-            `✅ Confirmation email sent to ${email}`
-        );
-
+        });
 
         return res.status(200).json({
-
             success: true,
-
             message: "Email sent successfully."
-
         });
-
-
     } catch (error) {
-
-        console.error(
-            "❌ Email error:",
-            error
-        );
-
+        console.error("Email sending failed:", error.message);
 
         return res.status(500).json({
-
             success: false,
-
             message: "Failed to send email."
-
         });
-
     }
-
 });
-
 
 // =====================================================
 // AI FITNESS / MEAL SWAP CHAT
 // =====================================================
 
 app.post("/api/chat", async (req, res) => {
-
     try {
-
-        const { message } = req.body;
-
-
-        // ---------------------------------------------
-        // Validate message
-        // ---------------------------------------------
+        const { message } = req.body || {};
 
         if (
-            !message ||
             typeof message !== "string" ||
-            !message.trim()
+            !message.trim() ||
+            message.length > 4000
         ) {
-
             return res.status(400).json({
-
                 success: false,
-
-                error: "Please enter a valid message."
-
+                error: "Please enter a valid message of up to 4000 characters."
             });
-
         }
-
-
-        // ---------------------------------------------
-        // Check OpenAI configuration
-        // ---------------------------------------------
 
         if (!openai) {
-
-            return res.status(500).json({
-
+            return res.status(503).json({
                 success: false,
-
                 error: "OpenAI API is not configured."
-
             });
-
         }
 
-
-        console.log(
-            "💬 User:",
-            message
-        );
-
-
-        // ---------------------------------------------
-        // OpenAI request
-        // ---------------------------------------------
-
-        const completion =
-            await openai.chat.completions.create({
-
-                model: "gpt-4o-mini",
-
-                messages: [
-
-                    {
-                        role: "system",
-
-                        content: `
+        const completion = await openai.chat.completions.create({
+            model: "gpt-4o-mini",
+            messages: [
+                {
+                    role: "system",
+                    content: `
 You are FitnessJaga, a friendly fitness and nutrition coach.
 
 Your main purpose is to suggest healthy Indian meal swaps.
 
 Rules:
-
 1. Suggest practical Indian food alternatives.
 2. Keep answers short and easy to understand.
 3. Prefer commonly available Indian foods.
@@ -285,132 +192,82 @@ Rules:
 5. Focus on balanced nutrition.
 6. Do not promote extreme diets.
 7. Do not diagnose medical conditions.
-8. If the user asks about unhealthy food, suggest a healthier alternative.
-9. Give a short reason for the recommendation when useful.
+8. Suggest healthier alternatives to unhealthy food.
+9. Give a short reason when useful.
 10. Use simple and friendly language.
 11. Do not make unrealistic weight-loss promises.
-12. If the question is unrelated to fitness or nutrition, politely redirect the user.
+12. Politely redirect unrelated questions to fitness and nutrition.
+13. For medical concerns, recommend consulting a qualified healthcare professional.
 
 Example:
+User: I want to eat samosa.
+Assistant: Try a baked vegetable samosa or a vegetable sandwich instead.
+It can be a lighter alternative while still satisfying your snack craving.
+                    `
+                },
+                {
+                    role: "user",
+                    content: message.trim()
+                }
+            ],
+            temperature: 0.7,
+            max_tokens: 250
+        });
 
-User:
-I want to eat samosa.
-
-Assistant:
-Try baked vegetable samosa or a vegetable sandwich instead. 🥗
-It can be lighter while still satisfying your snack craving.
-`
-                    },
-
-                    {
-                        role: "user",
-
-                        content: message.trim()
-                    }
-
-                ],
-
-                temperature: 0.7,
-
-                max_tokens: 250
-
-            });
-
-
-        // ---------------------------------------------
-        // Extract AI response
-        // ---------------------------------------------
-
-        const reply =
-            completion.choices?.[0]?.message?.content;
-
+        const reply = completion.choices?.[0]?.message?.content;
 
         if (!reply) {
-
-            return res.status(500).json({
-
+            return res.status(502).json({
                 success: false,
-
                 error: "No response received from AI."
-
             });
-
         }
 
-
-        console.log(
-            "🤖 AI:",
-            reply
-        );
-
-
-        // ---------------------------------------------
-        // Send response
-        // ---------------------------------------------
-
         return res.status(200).json({
-
             success: true,
-
-            reply: reply
-
+            reply
         });
-
-
     } catch (error) {
-
-        console.error(
-            "❌ OpenAI error:",
-            error
-        );
-
+        console.error("OpenAI request failed:", error.message);
 
         return res.status(500).json({
-
             success: false,
-
-            error:
-                "Unable to generate a suggestion. Please try again."
-
+            error: "Unable to generate a suggestion. Please try again."
         });
-
     }
-
 });
-
 
 // =====================================================
 // HEALTH CHECK
 // =====================================================
 
 app.get("/api/health", (req, res) => {
-
     res.status(200).json({
-
         success: true,
-
-        message: "FitnessJaga server is running.",
-
-        port: PORT
-
+        message: "FitnessJaga server is running."
     });
-
 });
 
-
 // =====================================================
-// START SERVER
+// 404 HANDLER FOR UNKNOWN API ROUTES
 // =====================================================
 
-app.listen(PORT, () => {
-
-    console.log(
-        `✅ Server running at http://localhost:${PORT}`
-    );
-
-    console.log(
-        `💬 AI Chat: http://localhost:${PORT}/api/chat`
-    );
-
+app.use("/api", (req, res) => {
+    res.status(404).json({
+        success: false,
+        error: "API endpoint not found."
+    });
 });
 
+// =====================================================
+// LOCAL DEVELOPMENT
+// Vercel imports the exported app instead of calling listen.
+// =====================================================
+
+if (require.main === module) {
+    app.listen(PORT, () => {
+        console.log(`FitnessJaga running at http://localhost:${PORT}`);
+    });
+}
+
+module.exports = app;
